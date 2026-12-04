@@ -1,0 +1,73 @@
+{
+    "opacity_threshold": 0.02,
+    "rotation_degree": [
+        0.0
+    ],
+    "rotation_axis": [
+        0
+    ],
+    "substep_dt": 5e-06,
+    "frame_dt": 0.04,
+    "opt_frame_dt": 0.04,
+    "frame_num": 5,
+    "g": [
+        0.0,
+        0.0,
+        0.0
+    ],
+    "material": "elastic",
+    "E": 100.0,
+    "nu": 0.45,
+    "density": 1040.0,
+    "yield_stress": 0.001,
+    "plastic_viscosity": 0.05,
+    "grid_v_damping_scale": 0.9999,
+    "rpic_damping": 0.0,
+    "lr": {
+        "E": [
+            0.001,
+            0.001
+        ],
+        "nu": [
+            0.001,
+            0.001
+        ]
+    },
+    "boundary_conditions": [
+        {
+            "type": "particle_impulse",
+            "force": [
+                -0.0036,
+                -0.0022,
+                0.0051
+            ],
+            "point": [
+                0.596,
+                0.76,
+                1.024
+            ],
+            "size": [
+                0.5,
+                0.5,
+                0.5
+            ],
+            "num_dt": 50,
+            "start_time": 0
+        }
+    ],
+    "default_camera_index": 0,
+    "move_camera": false,
+    "bbox_2d": [
+        0,
+        0,
+        640,
+        512
+    ],
+    "reduction": "mean",
+    "line": {
+        "axis": 0,
+        "start": 0,
+        "end": 96,
+        "pos": 320
+    }
+}
