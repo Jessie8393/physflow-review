@@ -384,6 +384,27 @@ if __name__ == "__main__":
         grid_lim=material_params["grid_lim"],
     )
     mpm_solver.set_parameters_dict(material_params)
+        # ============ 冲量只作用在抓取点附近（按粒子数取半径）============
+    _pmin = mpm_init_pos.min(dim=0).values
+    _pmax = mpm_init_pos.max(dim=0).values
+    _ext  = _pmax - _pmin
+    _ctr  = (_pmin + _pmax) / 2
+    print("[CHECK] bbox min:", [round(float(v), 4) for v in _pmin.tolist()],
+          "max:", [round(float(v), 4) for v in _pmax.tolist()])
+
+    for _bc in bc_params:
+        if _bc["type"] == "particle_impulse":
+            _pt = torch.tensor(_bc["point"], device=mpm_init_pos.device, dtype=torch.float32)
+            _d = (mpm_init_pos - _pt).abs().max(dim=1).values          # Chebyshev 距离
+            _target = min(max(int(0.02 * mpm_init_pos.shape[0]), 100),
+                          mpm_init_pos.shape[0] - 1)
+            _fsize = float(torch.clamp(torch.sort(_d).values[_target], min=1e-3))
+            _bc["size"] = [_fsize, _fsize, _fsize]
+            print("[CHECK] impulse", _bc["force"], _bc["point"],
+                  "size:", round(_fsize, 4), "num_dt:", _bc.get("num_dt", 1))
+
+    bc_params = [b for b in bc_params if b["type"] != "cuboid"]
+    # ================================================================
 
     set_boundary_conditions(mpm_solver, bc_params, time_params)
     
@@ -424,6 +445,53 @@ if __name__ == "__main__":
     rasterize = initialize_resterize(
         current_camera, gaussians, pipeline, background
     )
+       # ============ 自动固定：离抓取点最远的半边（与冲量盒留安全距离）============
+    _imp = [b for b in bc_params if b["type"] == "particle_impulse"]
+
+    def _cnt(_pt, _sz):
+        _pt = torch.tensor(_pt, device=mpm_init_pos.device, dtype=torch.float32)
+        _sz = torch.tensor(_sz, device=mpm_init_pos.device, dtype=torch.float32)
+        return int((((mpm_init_pos - _pt).abs() <= _sz).all(dim=1)).sum())
+
+    _best = None
+    if _imp:
+        _imp_pt = torch.tensor(_imp[0]["point"], device=mpm_init_pos.device, dtype=torch.float32)
+        _imp_sz = torch.tensor(_imp[0]["size"], device=mpm_init_pos.device, dtype=torch.float32)
+        _margin = 0.06                      # 安全距离，约 3~4 个网格单元
+        _off = (torch.tensor(_imp[0]["point"], device=mpm_init_pos.device) - _ctr) / (_ext / 2)
+        _pref_ax = int(torch.argmax(_off.abs()))
+        print("[CHECK] impulse offset(axis units):", [round(float(v), 3) for v in _off.tolist()],
+              "-> preferred anchor axis", _pref_ax)
+
+        for _ax in range(3):
+            for _sgn in (-1.0, 1.0):
+                _c = [float(v) for v in _ctr.tolist()]
+                _s = [float(v) / 2 + 0.05 for v in _ext.tolist()]
+                _half = float(_ext[_ax]) / 2
+                _c[_ax] = float(_ctr[_ax]) + _sgn * _half / 2
+                _s[_ax] = _half / 2
+                _ct = torch.tensor(_c, device=mpm_init_pos.device, dtype=torch.float32)
+                _st = torch.tensor(_s, device=mpm_init_pos.device, dtype=torch.float32)
+                _blocked = bool(((_ct - _imp_pt).abs() < (_st + _imp_sz + _margin)).all())
+                _n = _cnt(_c, _s)
+                print(f"[CHECK] anchor cand axis={_ax} sign={_sgn:+.0f} "
+                      f"particles={_n} blocked={_blocked}")
+                if (not _blocked) and (_best is None or _n > _best[0]):
+                    _best = (_n, _c, _s, _ax, _sgn)
+
+    if _best is not None:
+        _n, _c, _s, _ax, _sgn = _best
+        mpm_solver.set_velocity_on_cuboid(point=_c, size=_s, velocity=[0.0, 0.0, 0.0],
+                                          start_time=0.0, end_time=1e3, reset=0)
+        print("[CHECK] anchor axis", _ax, "sign", _sgn,
+              "point:", [round(v, 4) for v in _c], "size:", [round(v, 4) for v in _s],
+              "particles:", _n, "/", mpm_init_pos.shape[0])
+        for _bc in bc_params:
+            if _bc["type"] == "particle_impulse":
+                print("[CHECK] impulse particles:", _cnt(_bc["point"], _bc["size"]),
+                      "/", mpm_init_pos.shape[0])
+    # ======================================================================
+     
 
     ## To render the first frame as image prompt
     opacity_render = opacity
@@ -433,6 +501,7 @@ if __name__ == "__main__":
                                 current_camera, gaussians, params_inpaint,
                                 opacity_render, shs_render,
                                 unselected_pos, unselected_cov, unselected_opacity, unselected_shs)
+    
 
     
     # optimization settings
@@ -505,49 +574,7 @@ if __name__ == "__main__":
                     
                     
                     
-                    if frame == 0:
-                        initial_pos_global = pos.clone()
-                        min_x, max_x = initial_pos_global[:, 0].min(), initial_pos_global[:, 0].max()
-                        min_y, max_y = initial_pos_global[:, 1].min(), initial_pos_global[:, 1].max()
-                        min_z, max_z = initial_pos_global[:, 2].min(), initial_pos_global[:, 2].max()
-    
-                        # 找到最边缘 2% 的粒子
-                        margin_x = (max_x - min_x) * 0.02
-                        margin_y = (max_y - min_y) * 0.02
-                        margin_z = (max_z - min_z) * 0.02
-    
-                        boundary_mask_global = (
-                            (initial_pos_global[:, 0] < min_x + margin_x) | (initial_pos_global[:, 0] > max_x - margin_x) |
-                            (initial_pos_global[:, 1] < min_y + margin_y) | (initial_pos_global[:, 1] > max_y - margin_y) |
-                            (initial_pos_global[:, 2] < min_z + margin_z) | (initial_pos_global[:, 2] > max_z - margin_z)
-    )
-                        print(f"✅ 边界固定启用，钉死了 {boundary_mask_global.sum().item()} 个边缘粒子。")
-
-                        # === 正确固定边界法：位置与速度双重锁定 ===
-                        if initial_pos_global is not None:
-                            # 1. 导出当前所有粒子的位置和速度
-                            current_pos = mpm_solver.export_particle_x_to_torch()[:gs_num].to(device)
-                            current_vel = mpm_solver.export_particle_v_to_torch()[:gs_num].to(device)
-
-                            # 2. 用 torch.where 无痕替换（这是最优雅的写法，不破坏计算图）
-                            # 如果边界掩码是 True，就取 initial_pos_global；否则保留 current_pos
-                            current_pos = torch.where(
-                                boundary_mask_global.unsqueeze(-1), 
-                                initial_pos_global, 
-                                current_pos
-                            )
-                            current_vel = torch.where(
-                                boundary_mask_global.unsqueeze(-1), 
-                                torch.zeros_like(current_vel), 
-                                current_vel
-                            )
-
-                            # 3. 写回物理引擎（写回时依然需要 detach，这是写回底层引擎的标配）
-                            mpm_solver.import_particle_x_from_torch(current_pos.detach())
-                            mpm_solver.import_particle_v_from_torch(current_vel.detach())
-
-                            # 4. 同步给渲染用的 pos
-                            pos = current_pos 
+                    
                     
                     cov3D = mpm_solver.export_particle_cov_to_torch()
                     rot = mpm_solver.export_particle_R_to_torch()
